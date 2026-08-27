@@ -29,7 +29,7 @@
     --parchment: #F2E9DA;
     --gold:      #C6A664;
     --ember:     #C97B63;
-    --line:      rgba(242,233,218,0.14);
+    --line:      rgba(255,255,255,0.85);
   }
 
   *{ box-sizing:border-box; }
@@ -58,15 +58,15 @@
     /* the "breathing" vignette — the one signature move on this page */
     content:"";
     position:absolute; inset:0;
-    box-shadow: inset 0 0 0 1px var(--line), inset 0 0 90px 10px rgba(0,0,0,0.55);
+    box-shadow: inset 0 0 0 2px var(--line), inset 0 0 90px 10px rgba(0,0,0,0.55);
     animation: breathe 9s ease-in-out infinite;
     pointer-events:none;
     z-index:5;
   }
 
   @keyframes breathe{
-    0%,100%{ box-shadow: inset 0 0 0 1px var(--line), inset 0 0 90px 10px rgba(0,0,0,0.55); }
-    50%{     box-shadow: inset 0 0 0 1px var(--line), inset 0 0 130px 18px rgba(0,0,0,0.7); }
+    0%,100%{ box-shadow: inset 0 0 0 2px var(--line), inset 0 0 90px 10px rgba(0,0,0,0.55); }
+    50%{     box-shadow: inset 0 0 0 2px var(--line), inset 0 0 130px 18px rgba(0,0,0,0.7); }
   }
 
   .photo-layer{
@@ -84,13 +84,6 @@
   }
 
   a.photo-link{ position:absolute; inset:0; z-index:6; cursor:pointer; }
-
-  .meta-top{
-    position:absolute; top:20px; left:24px; z-index:10;
-    font-size:11px; letter-spacing:0.18em; text-transform:uppercase;
-    color:var(--parchment); opacity:0.65;
-    font-weight:500;
-  }
 
   .caption{
     position:absolute; left:24px; right:24px; bottom:22px; z-index:10;
@@ -144,7 +137,6 @@
 <div class="stage">
   <div class="frame" id="frame"></div>
 
-  <div class="meta-top">2026 · Prayer Board</div>
   <div class="caption">
     <div class="title" id="captionTitle"></div>
     <div class="dots" id="dots"></div>
