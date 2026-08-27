@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>2026 Prayer Board</title>
+
+<!--
+  HOW THIS WORKS
+  ───────────────
+  This page reads the public RSS feed of a Pinterest board (every Pinterest
+  board has one, free, at boardurl + ".rss") and rotates slowly through the
+  pins as full-bleed photos. It re-checks the feed every REFETCH_MINUTES so
+  new pins show up on their own, and it caches the last successful fetch in
+  localStorage so a slow network or a rate-limited proxy doesn't leave the
+  page blank.
+
+  TO USE ELSEWHERE: change PINTEREST_USERNAME / BOARD_SLUG below, host this
+  single file somewhere public (GitHub Pages, Netlify, Vercel all work and
+  are free), then paste that page's URL into a Notion /embed block.
+-->
+
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,500;1,9..144,400;1,9..144,500&family=Space+Grotesk:wght@400;500&display=swap');
+
+  :root{
+    --deep:      #1C1922;
+    --shadow:    #100E14;
+    --parchment: #F2E9DA;
+    --gold:      #C6A664;
+    --ember:     #C97B63;
+    --line:      rgba(242,233,218,0.14);
+  }
+
+  *{ box-sizing:border-box; }
+  html,body{
+    margin:0; padding:0; width:100%; height:100%;
+    background:var(--deep);
+    overflow:hidden;
+    font-family:'Space Grotesk', sans-serif;
+  }
+
+  .stage{
+    position:relative;
+    width:100vw; height:100vh;
+    background:var(--shadow);
+  }
+
+  /* soft matte frame around the photo, like a print pinned to a board */
+  .frame{
+    position:absolute;
+    inset:clamp(10px, 2.5vw, 28px);
+    overflow:hidden;
+    border-radius:6px;
+  }
+
+  .frame::after{
+    /* the "breathing" vignette — the one signature move on this page */
+    content:"";
+    position:absolute; inset:0;
+    box-shadow: inset 0 0 0 1px var(--line), inset 0 0 90px 10px rgba(0,0,0,0.55);
+    animation: breathe 9s ease-in-out infinite;
+    pointer-events:none;
+    z-index:5;
+  }
+
+  @keyframes breathe{
+    0%,100%{ box-shadow: inset 0 0 0 1px var(--line), inset 0 0 90px 10px rgba(0,0,0,0.55); }
+    50%{     box-shadow: inset 0 0 0 1px var(--line), inset 0 0 130px 18px rgba(0,0,0,0.7); }
+  }
+
+  .photo-layer{
+    position:absolute; inset:0;
+    background-size:cover;
+    background-position:center;
+    opacity:0;
+    transition:opacity 1.8s ease, transform 9s ease-out;
+    transform:scale(1.0);
+  }
+  .photo-layer.visible{
+    opacity:1;
+    transform:scale(1.04);
+    z-index:2;
+  }
+
+  a.photo-link{ position:absolute; inset:0; z-index:6; cursor:pointer; }
+
+  .meta-top{
+    position:absolute; top:20px; left:24px; z-index:10;
+    font-size:11px; letter-spacing:0.18em; text-transform:uppercase;
+    color:var(--parchment); opacity:0.65;
+    font-weight:500;
+  }
+
+  .caption{
+    position:absolute; left:24px; right:24px; bottom:22px; z-index:10;
+    display:flex; align-items:flex-end; justify-content:space-between;
+    gap:16px;
+    pointer-events:none;
+  }
+  .caption .title{
+    font-family:'Fraunces', serif;
+    font-style:italic;
+    font-weight:400;
+    font-size:clamp(15px, 2.1vw, 21px);
+    line-height:1.3;
+    color:var(--parchment);
+    text-shadow:0 2px 14px rgba(0,0,0,0.6);
+    max-width:75%;
+  }
+
+  .dots{
+    display:flex; gap:6px; flex-shrink:0; padding-bottom:4px;
+  }
+  .dot{
+    width:5px; height:5px; border-radius:50%;
+    background:rgba(242,233,218,0.35);
+    transition:background 0.4s ease, transform 0.4s ease;
+  }
+  .dot.active{ background:var(--gold); transform:scale(1.5); }
+
+  .state{
+    position:absolute; inset:0; z-index:20;
+    display:flex; align-items:center; justify-content:center;
+    text-align:center; padding:40px;
+    color:var(--parchment);
+    font-family:'Fraunces', serif; font-style:italic;
+    font-size:clamp(14px, 2vw, 18px);
+    line-height:1.6;
+    background:var(--deep);
+    transition:opacity 0.6s ease;
+  }
+  .state.hidden{ opacity:0; pointer-events:none; }
+  .state .sub{
+    display:block; margin-top:10px;
+    font-family:'Space Grotesk', sans-serif; font-style:normal;
+    font-size:12px; letter-spacing:0.02em; opacity:0.55;
+  }
+  .state a{ color:var(--gold); }
+</style>
+</head>
+<body>
+
+<div class="stage">
+  <div class="frame" id="frame"></div>
+
+  <div class="meta-top">2026 · Prayer Board</div>
+  <div class="caption">
+    <div class="title" id="captionTitle"></div>
+    <div class="dots" id="dots"></div>
+  </div>
+
+  <div class="state" id="state">
+    Gathering today's pictures&hellip;
+  </div>
+</div>
+
+<script>
+(function(){
+  // ── configure ──────────────────────────────────────────────
+  var PINTEREST_USERNAME = "sabrinapotter14";
+  var BOARD_SLUG         = "2026-prayer-board";
+  var ROTATE_SECONDS      = 10;     // how long each photo stays up
+  var REFETCH_MINUTES     = 30;     // how often to re-check the board for new pins
+  var MAX_ITEMS            = 40;    // safety cap
+
+  var FEED_URL = "https://www.pinterest.com/" + PINTEREST_USERNAME + "/" + BOARD_SLUG + ".rss";
+  var CACHE_KEY = "prayerBoardCache_" + BOARD_SLUG;
+
+  var PROXIES = [
+    function(u){ return "https://api.allorigins.win/raw?url=" + encodeURIComponent(u); },
+    function(u){ return "https://corsproxy.io/?url=" + encodeURIComponent(u); }
+  ];
+
+  // ── state ──────────────────────────────────────────────────
+  var images = [];       // [{src, title, link}]
+  var order = [];         // shuffled index order
+  var pos = -1;
+  var frameEl = document.getElementById('frame');
+  var stateEl = document.getElementById('state');
+  var captionEl = document.getElementById('captionTitle');
+  var dotsEl = document.getElementById('dots');
+  var layers = [];
+  var rotateTimer = null;
+
+  function setState(html){
+    stateEl.innerHTML = html;
+    stateEl.classList.remove('hidden');
+  }
+  function hideState(){ stateEl.classList.add('hidden'); }
+
+  function shuffledIndices(n){
+    var arr = [];
+    for (var i=0;i<n;i++) arr.push(i);
+    for (var i=arr.length-1;i>0;i--){
+      var j = Math.floor(Math.random()*(i+1));
+      var t = arr[i]; arr[i]=arr[j]; arr[j]=t;
+    }
+    return arr;
+  }
+
+  function firstImgSrc(html){
+    var m = html.match(/<img[^>]+src="([^"]+)"/i);
+    if (!m) return null;
+    // request a larger rendition than Pinterest's default RSS thumbnail
+    return m[1].replace(/\/\d+x(\/|;)/, "/736x$1");
+  }
+
+  function parseFeed(xmlText){
+    var doc = new DOMParser().parseFromString(xmlText, "text/xml");
+    var items = doc.querySelectorAll("item");
+    var out = [];
+    for (var i=0; i<items.length && out.length < MAX_ITEMS; i++){
+      var it = items[i];
+      var titleEl = it.querySelector("title");
+      var linkEl = it.querySelector("link");
+      var descEl = it.querySelector("description");
+      var desc = descEl ? descEl.textContent : "";
+      var src = firstImgSrc(desc);
+      if (!src) continue;
+      out.push({
+        src: src,
+        title: titleEl ? titleEl.textContent.trim() : "",
+        link: linkEl ? linkEl.textContent.trim() : "#"
+      });
+    }
+    return out;
+  }
+
+  function fetchViaProxies(idx, resolve, reject){
+    if (idx >= PROXIES.length){ reject(new Error("all proxies failed")); return; }
+    fetch(PROXIES[idx](FEED_URL))
+      .then(function(r){ if(!r.ok) throw new Error("bad status"); return r.text(); })
+      .then(resolve)
+      .catch(function(){ fetchViaProxies(idx+1, resolve, reject); });
+  }
+
+  function loadFeed(){
+    return new Promise(function(resolve, reject){
+      fetchViaProxies(0, resolve, reject);
+    }).then(parseFeed);
+  }
+
+  function cacheImages(list){
+    try{
+      localStorage.setItem(CACHE_KEY, JSON.stringify({ images:list, fetchedAt:Date.now() }));
+    }catch(e){}
+  }
+  function readCache(){
+    try{
+      var raw = localStorage.getItem(CACHE_KEY);
+      if (!raw) return null;
+      return JSON.parse(raw);
+    }catch(e){ return null; }
+  }
+
+  // ── rendering ──────────────────────────────────────────────
+  function buildLayers(){
+    frameEl.innerHTML = "";
+    layers = [];
+    for (var i=0;i<2;i++){
+      var l = document.createElement('div');
+      l.className = 'photo-layer';
+      frameEl.appendChild(l);
+      layers.push(l);
+    }
+    var link = document.createElement('a');
+    link.className = 'photo-link';
+    link.target = '_blank';
+    link.rel = 'noopener';
+    frameEl.appendChild(link);
+    layers.linkEl = link;
+  }
+
+  function buildDots(){
+    dotsEl.innerHTML = "";
+    var n = Math.min(images.length, 24); // don't draw a wall of dots for huge boards
+    for (var i=0;i<n;i++){
+      var d = document.createElement('div');
+      d.className = 'dot';
+      dotsEl.appendChild(d);
+    }
+  }
+
+  var activeLayer = 0;
+  function showNext(){
+    if (!images.length) return;
+    pos = (pos + 1) % order.length;
+    if (pos === 0) order = shuffledIndices(images.length);
+    var img = images[order[pos]];
+
+    var incoming = layers[(activeLayer + 1) % 2];
+    var outgoing = layers[activeLayer];
+    incoming.style.backgroundImage = 'url("' + img.src + '")';
+    incoming.classList.add('visible');
+    outgoing.classList.remove('visible');
+    activeLayer = (activeLayer + 1) % 2;
+
+    layers.linkEl.href = img.link || '#';
+    captionEl.textContent = img.title || "";
+
+    var dots = dotsEl.children;
+    for (var i=0;i<dots.length;i++){
+      dots[i].classList.toggle('active', i === (order[pos] % dots.length));
+    }
+  }
+
+  function startRotation(){
+    if (rotateTimer) clearInterval(rotateTimer);
+    showNext();
+    rotateTimer = setInterval(showNext, ROTATE_SECONDS * 1000);
+  }
+
+  function applyImages(list, opts){
+    opts = opts || {};
+    if (!list || !list.length){
+      if (!opts.silent){
+        setState('Nothing to show yet.<span class="sub">Check that the board is public, and that this is the right board name: <a href="'+FEED_URL+'" target="_blank">'+FEED_URL+'</a></span>');
+      }
+      return;
+    }
+    images = list;
+    order = shuffledIndices(images.length);
+    pos = -1;
+    hideState();
+    buildDots();
+    startRotation();
+  }
+
+  // ── boot ───────────────────────────────────────────────────
+  buildLayers();
+
+  var cached = readCache();
+  if (cached && cached.images && cached.images.length){
+    applyImages(cached.images, { silent:true });
+  }
+
+  loadFeed()
+    .then(function(list){
+      cacheImages(list);
+      applyImages(list);
+    })
+    .catch(function(){
+      if (!images.length){
+        setState('Couldn\'t reach the board right now.<span class="sub">The free proxy this page uses may be rate-limited — it\'ll try again shortly. Feed: <a href="'+FEED_URL+'" target="_blank">'+FEED_URL+'</a></span>');
+      }
+    });
+
+  setInterval(function(){
+    loadFeed().then(function(list){
+      cacheImages(list);
+      if (list && list.length) images = list; // next natural loop of order[] will pick these up
+    }).catch(function(){});
+  }, REFETCH_MINUTES * 60 * 1000);
+
+})();
+</script>
+</body>
+</html>
